@@ -206,3 +206,27 @@ Other exceptions produce the generic `EXECUTION_FAILED` response. Stored runs re
 terminal event with the original usage and public failure details without rerunning the agent.
 
 When storage is full the agent evicts older runs in the same thread first. If the failure details still exceed the budget, the agent stores a minimal failure and sends the same generic `EXECUTION_FAILED` on the live stream and replay. If storage is unavailable even for that record, the agent logs a warning and replay is not guaranteed.
+
+## HTTP validation errors
+
+Reviewed AG-UI input failures keep the stable `error` code and HTTP status and add
+a public `message` and a bounded `detail` array:
+
+```json
+{
+  "error": "INVALID_INPUT",
+  "message": "Invalid AG-UI input",
+  "detail": [{
+    "path": ["messages", 1, "content"],
+    "code": "invalid_type",
+    "message": "Invalid input: expected string, received array"
+  }]
+}
+```
+
+`detail` entries contain only a field path, a code and a public message. Legacy
+text-profile length errors also carry `limit` and `actual`. Request values,
+credentials and upstream exception text are never included. The array is
+truncated to eight entries and messages are capped at 200 characters. Protocol
+handler failures that are not a `ProtocolHttpError` still return only
+`{ "error": "INTERNAL_ERROR" }`.

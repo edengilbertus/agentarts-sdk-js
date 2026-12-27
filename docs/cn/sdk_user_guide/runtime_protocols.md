@@ -66,6 +66,7 @@ for await (const event of events) {
 
 - HTTP 非 2xx 抛出 `APIException`，读取 `statusCode`、`errorCode`。建立响应前超时或网络失败时 `statusCode` 为 0。
 - HTTP 200 中的 JSON-RPC 错误和不合法的事件抛出 `RuntimeProtocolError`。JSON-RPC 错误保留 `code`、`message` 和 `data`。HTTP+JSON 流内错误的 `details` 可从 `data` 读取。AG-UI 开始和完成事件的 `threadId`、`runId` 必须与请求一致。AG-UI 的 `RUN_ERROR`、A2A 的失败状态作为协议事件交付。
+- AG-UI HTTP 校验错误保留 `error` 字段与 HTTP 状态码；经过审核的校验错误附带公开的 `message` 与 `detail`（最多 8 条，每条只含字段路径、`code` 与不超过 200 字符的固定文案；文本长度类错误还带 `limit`/`actual`），不包含请求值、凭据或上游异常文本。非 `ProtocolHttpError` 只返回 `{"error":"INTERNAL_ERROR"}`。
 - 流读取失败或缺少结束事件时抛出 `RuntimeStreamError`。A2A 返回直接消息、任务终态或等待输入/授权时，本次事件流结束。AG-UI 以 `RUN_FINISHED` 或 `RUN_ERROR` 结束。
 - `for await` 中的 `break` 或显式 `await events.return(undefined)` 会释放连接，包括尚未开始或正在等待下一帧的情况。若需取消 A2A 任务，调用 `invokeA2a(runtime, sessionId, { method: 'CancelTask', params: { id } })`。
 

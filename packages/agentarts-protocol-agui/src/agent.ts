@@ -10,6 +10,7 @@ import {
   type ProtocolAuthenticator, type ProtocolStorage, type RuntimeProtocol, type ExecutionPrincipal, type ProtocolHost,
 } from '@huaweicloud/agentarts-sdk/sdk/runtime';
 import { parseReplayTarget, textInput, type AguiReplayTarget } from './input.js';
+import { aguiErrorDetail } from './error-detail.js';
 import { executionFailure, terminalUsage } from './terminal.js';
 import { AguiSession } from './session.js';
 import {
@@ -318,7 +319,10 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
         if (historyRequest) {
           const url = new URL(request.url ?? request.path, 'http://localhost');
           const threadIds = url.searchParams.getAll('threadId');
-          if (threadIds.length !== 1) throw new ProtocolHttpError(400, 'INVALID_INPUT', 'Invalid threadId');
+          if (threadIds.length !== 1)
+            throw new ProtocolHttpError(400, 'INVALID_INPUT', 'Invalid threadId', {}, [
+              aguiErrorDetail(['threadId'], 'invalid_value', 'Exactly one threadId is required'),
+            ]);
           const threadId = requireIdentifier(threadIds[0], 'threadId');
           const pageIndices = url.searchParams.getAll('pageIdx');
           if (pageIndices.length > 1) throw new ProtocolHttpError(400, 'INVALID_PAGE', 'Duplicate pageIdx');
@@ -394,13 +398,29 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
           return replayResponse(input.threadId, old, cors);
         }
         const openInterrupts = previous?.interrupts ?? [];
-        const supplied = new Map(input.resume?.map(entry => [entry.interruptId, entry]) ?? []);
-        if (supplied.size !== (input.resume?.length ?? 0)) throw new ProtocolHttpError(400, 'INVALID_RESUME', 'Duplicate resume entries');
+        const resumeEntries = input.resume ?? [];
+        const supplied = new Map(resumeEntries.map(entry => [entry.interruptId, entry]));
+        if (supplied.size !== resumeEntries.length) {
+          const seen = new Set<string>();
+          const duplicateIndex = resumeEntries.findIndex((entry) => {
+            if (seen.has(entry.interruptId)) return true;
+            seen.add(entry.interruptId);
+            return false;
+          });
+          throw new ProtocolHttpError(400, 'INVALID_RESUME', 'Duplicate resume entries', {}, [
+            aguiErrorDetail(['resume', duplicateIndex], 'duplicate_interrupt', 'Duplicate resume entries'),
+          ]);
+        }
         for (const interrupt of openInterrupts) {
           const answer = supplied.get(interrupt.id);
-          if (!answer) throw new ProtocolHttpError(400, 'INCOMPLETE_RESUME', 'Every pending interrupt needs an explicit answer');
+          if (!answer)
+            throw new ProtocolHttpError(400, 'INCOMPLETE_RESUME', 'Every pending interrupt needs an explicit answer', {}, [
+              aguiErrorDetail(['resume', interrupt.id], 'missing_interrupt', 'Every pending interrupt needs an explicit answer'),
+            ]);
           if (answer.status === 'resolved' && interrupt.expiresAt && Number.isFinite(Date.parse(interrupt.expiresAt)) && Date.parse(interrupt.expiresAt) <= Date.now())
-            throw new ProtocolHttpError(400, 'EXPIRED_INTERRUPT', 'Expired interrupt must be cancelled');
+            throw new ProtocolHttpError(400, 'EXPIRED_INTERRUPT', 'Expired interrupt must be cancelled', {}, [
+              aguiErrorDetail(['resume', interrupt.id], 'expired_interrupt', 'Expired interrupt must be cancelled'),
+            ]);
         }
         if ([...supplied.keys()].some(id => !openInterrupts.some(interrupt => interrupt.id === id))) host.logger.warn('AG-UI ignored unknown resume entries');
         let claimedPrior = previous;
@@ -419,8 +439,14 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
             if (record?.runs.some(run => run.id === input.runId)) throw new ProtocolHttpError(409, 'RUN_ALREADY_EXISTS', 'Run id already claimed');
             for (const pending of record?.interrupts ?? []) {
               const answer = supplied.get(pending.id);
-              if (!answer) throw new ProtocolHttpError(400, 'INCOMPLETE_RESUME', 'Every pending interrupt needs an explicit answer');
-              if (answer.status === 'resolved' && pending.expiresAt && Date.parse(pending.expiresAt) <= Date.now()) throw new ProtocolHttpError(400, 'EXPIRED_INTERRUPT', 'Expired interrupt must be cancelled');
+              if (!answer)
+                throw new ProtocolHttpError(400, 'INCOMPLETE_RESUME', 'Every pending interrupt needs an explicit answer', {}, [
+                  aguiErrorDetail(['resume', pending.id], 'missing_interrupt', 'Every pending interrupt needs an explicit answer'),
+                ]);
+              if (answer.status === 'resolved' && pending.expiresAt && Date.parse(pending.expiresAt) <= Date.now())
+                throw new ProtocolHttpError(400, 'EXPIRED_INTERRUPT', 'Expired interrupt must be cancelled', {}, [
+                  aguiErrorDetail(['resume', pending.id], 'expired_interrupt', 'Expired interrupt must be cancelled'),
+                ]);
             }
             claimedPrior = record;
             return compact({ ...record, owner: instance, interrupts: record?.interrupts ?? [], runs: [...(record?.runs ?? []).slice(-7), {

@@ -352,3 +352,111 @@ it('validates the lifecycle options', () => {
     attachRunning: 1 as never,
   })).toThrow(TypeError);
 });
+
+it('returns field paths for invalid AG-UI input without echoing values', async () => {
+  const execute = vi.fn(() => {});
+  const { base } = await aguiServer(execute);
+  const secret = 'SECRET-TOKEN-123';
+  const messages = [
+    { id: 'u1', role: 'user', content: [{ type: 'text', text: '你好' }] },
+    { id: 'a1', role: 'assistant', content: [{ type: 'text', text: secret }] },
+    { id: 'u2', role: 'user', content: [{ type: 'text', text: '测试' }] },
+  ];
+  const invalid = { threadId: 'thread', runId: 'run-invalid', messages };
+  const response = await post(base, invalid);
+  expect(response.status).toBe(400);
+  const body = await response.json();
+  expect(body).toMatchObject({
+    error: 'INVALID_INPUT',
+    message: 'Invalid AG-UI input',
+    detail: [{
+      path: ['messages', 1, 'content'],
+      code: 'invalid_type',
+      message: 'Invalid input: expected string, received array',
+    }],
+  });
+  expect(JSON.stringify(body)).not.toContain(secret);
+  expect(execute).not.toHaveBeenCalled();
+
+  const accepted = await frames(await post(base, {
+    ...invalid,
+    runId: 'run-valid',
+    messages: messages.map((message) => (
+      message.role === 'assistant' ? { ...message, content: secret } : message
+    )),
+  }));
+  expect(accepted.at(-1)).toMatchObject({
+    type: EventType.RUN_FINISHED,
+    outcome: { type: 'success' },
+  });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it('bounds AG-UI validation details when many messages are invalid', async () => {
+  const { base } = await aguiServer(() => {});
+  const messages = Array.from({ length: 12 }, (_, index) => ({
+    id: `a${index}`,
+    role: 'assistant',
+    content: [{ type: 'text', text: `SECRET-${index}` }],
+  }));
+  const response = await post(base, { threadId: 'thread', runId: 'run-many', messages });
+  expect(response.status).toBe(400);
+  const text = await response.text();
+  const body = JSON.parse(text);
+  expect(body.error).toBe('INVALID_INPUT');
+  expect(body.detail).toHaveLength(8);
+  expect(body.detail[0]).toMatchObject({ path: ['messages', 0, 'content'], code: 'invalid_type' });
+  expect(text).not.toContain('SECRET-');
+  expect(text.length).toBeLessThan(8 * 1024);
+});
+
+it('adds interrupt ids to resume errors without echoing resume payloads', async () => {
+  const secret = 'RESUME-SECRET-123';
+  const { base } = await aguiServer((_input, context) => {
+    if (!context.resume.length) {
+      return context.interrupt([{
+        id: 'ask',
+        reason: 'approval',
+        expiresAt: new Date(Date.now() - 1000).toISOString(),
+      }]);
+    }
+    return { result: 'ok' };
+  });
+  const thread = 'resume-thread';
+  const first = await frames(await post(base, input(thread, 'run-1', 'hello')));
+  expect(first.at(-1)).toMatchObject({ outcome: { type: 'interrupt' } });
+
+  const incomplete = await post(base, input(thread, 'run-2', 'hello'));
+  expect(incomplete.status).toBe(400);
+  expect(await incomplete.json()).toMatchObject({
+    error: 'INCOMPLETE_RESUME',
+    detail: [{ path: ['resume', 'ask'], code: 'missing_interrupt' }],
+  });
+
+  const duplicate = await post(base, {
+    ...input(thread, 'run-3', 'hello'),
+    resume: [
+      { interruptId: 'ask', status: 'cancelled' },
+      { interruptId: 'ask', status: 'resolved', payload: secret },
+    ],
+  });
+  expect(duplicate.status).toBe(400);
+  const duplicateText = await duplicate.text();
+  expect(JSON.parse(duplicateText)).toMatchObject({
+    error: 'INVALID_RESUME',
+    detail: [{ path: ['resume', 1], code: 'duplicate_interrupt' }],
+  });
+  expect(duplicateText).not.toContain(secret);
+
+  const expired = await post(base, {
+    ...input(thread, 'run-4', 'hello'),
+    resume: [{ interruptId: 'ask', status: 'resolved', payload: secret }],
+  });
+  expect(expired.status).toBe(400);
+  const expiredText = await expired.text();
+  expect(JSON.parse(expiredText)).toMatchObject({
+    error: 'EXPIRED_INTERRUPT',
+    detail: [{ path: ['resume', 'ask'], code: 'expired_interrupt' }],
+  });
+  expect(expiredText).not.toContain(secret);
+});

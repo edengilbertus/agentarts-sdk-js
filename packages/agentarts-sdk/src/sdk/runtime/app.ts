@@ -1656,10 +1656,18 @@ export class AgentArtsRuntimeApp {
                 executions: this.executions, logger: this.logger, acquireSlot: () => this.acquireSlot(),
               });
             } catch (error) {
-              // Never reflect provider/SDK exception messages or stack traces.
+              // Never reflect provider/SDK exception messages, stack traces or
+              // un-reviewed fields. Only explicitly public validation details
+              // accompany their reviewed message.
               const known = error instanceof ProtocolHttpError;
               response = new JsonResponse({ statusCode: known ? error.status : 500,
-                content: { error: known ? error.code : 'INTERNAL_ERROR' }, headers: { ...(known ? error.headers : {}), connection: 'close' } });
+                content: known
+                  ? {
+                      error: error.code,
+                      ...(error.detail ? { message: error.message, detail: error.detail } : {}),
+                    }
+                  : { error: 'INTERNAL_ERROR' },
+                headers: { ...(known ? error.headers : {}), connection: 'close' } });
             }
             if (!req.complete) response.headers.connection = 'close';
             await this._writeResponse(res, response);
@@ -1726,7 +1734,8 @@ export class AgentArtsRuntimeApp {
           res,
           new JsonResponse({
             statusCode: 500,
-            content: { error: errorName(err), message: errorMessage(err) },
+            // Never reflect an unhandled exception's class, message or stack.
+            content: { error: 'INTERNAL_ERROR' },
           }),
         );
       } catch {
