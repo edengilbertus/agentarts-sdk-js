@@ -1,5 +1,14 @@
 # @huaweicloud/agentarts-protocol-a2a
 
+## 0.0.19
+
+### Patch Changes
+
+- errormessage
+- Updated dependencies [e133203]
+- Updated dependencies
+  - @huaweicloud/agentarts-sdk@0.0.19
+
 ## 0.0.18
 
 ### Patch Changes

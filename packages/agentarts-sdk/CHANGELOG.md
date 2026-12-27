@@ -1,5 +1,14 @@
 # @huaweicloud/agentarts-sdk
 
+## 0.0.19
+
+### Patch Changes
+
+- e133203: Add bounded, value-free `detail` entries to AG-UI HTTP validation errors (`INVALID_INPUT`, resume failures and legacy text-length limits) while keeping the existing `error` code and HTTP status unchanged. `ProtocolHttpError` accepts an optional sanitized detail array; failures that are not `ProtocolHttpError` remain `INTERNAL_ERROR` without a message or stack.
+- errormessage
+- Updated dependencies
+  - @huaweicloud/huaweicloud-sdk-agentidentity@0.0.11
+
 ## 0.0.18
 
 ### Patch Changes

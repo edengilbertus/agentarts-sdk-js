@@ -1,5 +1,11 @@
 # @huaweicloud/huaweicloud-sdk-agentidentity
 
+## 0.0.11
+
+### Patch Changes
+
+- errormessage
+
 ## 0.0.10
 
 ### Patch Changes
