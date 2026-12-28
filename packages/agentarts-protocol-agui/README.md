@@ -29,8 +29,11 @@ Authentication is required; identities are derived from verified credentials, no
 
 `createAguiAgent` also mounts `GET {path}/history`. This endpoint is an AgentArts
 extension, not part of the AG-UI 1.0 standard, and returns validated AG-UI
-`Message` objects in the same shape used by `MESSAGES_SNAPSHOT`. A client can use
-one renderer for live events and replayed history.
+**events** in the same shape used by the live `POST {path}` stream. The response
+keeps its historical `messages` field, but each entry is an AG-UI event object
+(`RUN_STARTED`, `REASONING_*`, `TEXT_MESSAGE_*`, `TOOL_CALL_*`, `CUSTOM`,
+`RUN_FINISHED`, and so on). A client can reduce the returned events with the
+same AG-UI reducer it uses for live runs.
 
 ```http
 GET /ag-ui/history?threadId=<id>&pageIdx=1&pageSize=20
@@ -40,8 +43,11 @@ Authorization: Bearer <token>
 ```json
 {
   "messages": [
-    { "id": "...", "role": "user", "content": "..." },
-    { "id": "...", "role": "assistant", "content": "...", "toolCalls": [] }
+    { "type": "RUN_STARTED", "threadId": "...", "runId": "...", "protocolVersion": "1.0" },
+    { "type": "TEXT_MESSAGE_START", "messageId": "...", "role": "assistant" },
+    { "type": "TEXT_MESSAGE_CONTENT", "messageId": "...", "delta": "..." },
+    { "type": "TEXT_MESSAGE_END", "messageId": "..." },
+    { "type": "RUN_FINISHED", "threadId": "...", "runId": "...", "outcome": { "type": "success" } }
   ],
   "pageIdx": 1,
   "pageSize": 20,
@@ -52,27 +58,30 @@ Authorization: Bearer <token>
 - `threadId` is required. `pageIdx` is 1-based and defaults to 1; `pageSize`
   defaults to 50 and accepts 1 to 1000. `totalPages` is between 1 and 10000, and
   an empty thread is one empty page.
-- Pages are chronological from oldest to newest. Fetch the pages in order to
-  rebuild the conversation.
+- Pages are chronological from oldest to newest. `pageIdx` and `pageSize` count
+  event entries, so a page can end in the middle of a run; fetch the pages in
+  order and concatenate the events before replaying the stream.
 - The same `authenticate` and `resolveSessionScope` checks as runs protect the
-  endpoint. Transcripts are isolated by verified identity, platform session and
+  endpoint. Event logs are isolated by verified identity, platform session and
   `threadId`; query parameters never select an identity.
-- The built-in transcript stores the server-validated conversation of runs in a
-  separate storage scope, independent of the run retention window. It uses
-  `storage` by default; pass `historyStorage` to give it a separate quota. A
-  history write is best-effort and never changes the outcome of a run. History
-  records count against the record limit of the selected storage, so give
-  history its own storage when many threads must not affect run retention.
-- One transcript is one storage record. `maxHistoryMessages` (default 1000) and
-  `maxHistoryBytes` (default 2 MiB) drop the oldest turns when the transcript
-  outgrows its budget; 0 keeps every message. Trimming keeps the newest turns
-  readable instead of losing the endpoint.
+- The built-in event log stores the server-validated events of each completed,
+  failed or interrupted run, including the terminal `RUN_FINISHED` / `RUN_ERROR`
+  event and the complete interrupt outcome. It uses a separate storage scope,
+  independent of the run retention window. It uses `storage` by default; pass
+  `historyStorage` to give it a separate quota. A history write is best-effort
+  and never changes the outcome of a run. History records count against the
+  record limit of the selected storage, so give history its own storage when
+  many threads must not affect run retention.
+- One event log is one storage record. `maxHistoryMessages` (default 1000, the
+  number of event entries) and `maxHistoryBytes` (default 2 MiB) drop the oldest
+  complete runs when the log outgrows its budget; 0 keeps every entry. The newest
+  run, including its terminal event, is always kept.
 - Pass `readHistory` (or its alias `history`) to read authoritative history from
   another service, such as a host session store. The callback receives the
   validated query and the verified identity/session context and returns either a
-  page `{ messages, totalPages }` or the complete ordered message list for the
+  page `{ messages, totalPages }` or the complete ordered event list for the
   thread; the protocol validates and paginates the result. A page must not
-  contain more messages than the requested `pageSize`, and invalid provider
+  contain more event entries than the requested `pageSize`, and invalid provider
   output is rejected.
 - The endpoint is read-only and does not participate in run or resume state. It
   does not provide active-run reconnect; use the lifecycle options below for an
