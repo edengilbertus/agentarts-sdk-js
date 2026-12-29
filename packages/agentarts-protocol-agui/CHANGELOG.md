@@ -4,9 +4,9 @@
 
 ### Patch Changes
 
-- a3229e5: Return the active run's `threadId` and `runId` in AG-UI `409 RUN_ALREADY_ACTIVE` responses so callers can cancel it through `POST {path}/stop`. This applies to the full `createAguiAgent` conflict paths and the legacy text adapter.
-- a3229e5: Record a message-only `input` projection on each built-in history `RUN_STARTED` event so AG-UI reducers can restore user messages when replaying `/ag-ui/history`. The live stream remains unchanged. When storage rejects the merged record on its own node/size budget, `saveHistory` sheds the oldest complete runs and retries — never dropping the newest run and its terminal event — so history keeps recording new runs instead of freezing.
-- feat(agui): expose active run identifiers and include input in history- #65⁠
+- agui
+- Updated dependencies
+  - @huaweicloud/agentarts-sdk@0.0.21
 
 ## 0.0.20
 
