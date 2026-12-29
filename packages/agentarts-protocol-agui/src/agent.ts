@@ -147,6 +147,19 @@ function hasMessagesField(value: unknown): boolean {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, 'messages');
 }
 
+/** Public 409 envelope for an active thread. The identifiers support POST {path}/stop. */
+export function activeRunConflict(threadId: string, runId: string, headers: Record<string, string>): JsonResponse {
+  return new JsonResponse({
+    statusCode: 409,
+    content: { error: 'RUN_ALREADY_ACTIVE', threadId, runId },
+    headers: { ...headers, 'cache-control': 'no-store' },
+  });
+}
+
+class ActiveRunConflict extends Error {
+  constructor(readonly threadId: string, readonly runId: string) { super('RUN_ALREADY_ACTIVE'); }
+}
+
 /** The same bounded snapshot the strict replay path has always returned. */
 function replayEvents(threadId: string, run: RunRecord): Event[] {
   return [
@@ -382,7 +395,7 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
         const active = live.get(local);
         if (active) {
           if (!attachRunning || active.runId !== input.runId)
-            throw new ProtocolHttpError(409, 'RUN_ALREADY_ACTIVE', 'Thread already has an active run');
+            return activeRunConflict(key, active.runId, cors);
           if (active.fingerprint !== fingerprint)
             throw new ProtocolHttpError(409, 'RUN_CONFLICT', 'Run id already used with different input');
           return attachResponse(active, cors, request.signal);
@@ -436,7 +449,13 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
         claims.add(claim);
         try {
           await writeThread(storage, scope, key, record => {
-            if ((record?.owner && instances.has(record.owner) && !instances.get(record.owner)!.has(local)) || live.has(local)) throw new ProtocolHttpError(409, 'RUN_ALREADY_ACTIVE', 'Thread already active');
+            if ((record?.owner && instances.has(record.owner) && !instances.get(record.owner)!.has(local)) || live.has(local)) {
+              const activeRunId = live.get(local)?.runId
+                ?? record?.runs.filter(run => run.status === 'running').at(-1)?.id
+                ?? record?.runs.at(-1)?.id;
+              if (activeRunId !== undefined) throw new ActiveRunConflict(key, activeRunId);
+              throw new ProtocolHttpError(409, 'RUN_ALREADY_ACTIVE', 'Thread already active');
+            }
             if (record?.runs.some(run => run.id === input.runId)) throw new ProtocolHttpError(409, 'RUN_ALREADY_EXISTS', 'Run id already claimed');
             for (const pending of record?.interrupts ?? []) {
               const answer = supplied.get(pending.id);
@@ -454,7 +473,11 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
               id: input.runId, fingerprint, status: 'running', messages: input.messages, state: input.state ?? record?.runs.at(-1)?.state ?? {},
             }] });
           });
-        } catch (error) { claims.delete(claim); releaseClaim(); lease.release(); throw error; }
+        } catch (error) {
+          claims.delete(claim); releaseClaim(); lease.release();
+          if (error instanceof ActiveRunConflict) return activeRunConflict(error.threadId, error.runId, cors);
+          throw error;
+        }
         for (const failed of instances.values()) failed.delete(local);
         if (input.state === undefined) input.state = claimedPrior?.runs.at(-1)?.state ?? {};
         input.resume = [...supplied.values()].filter(entry => claimedPrior?.interrupts.some(interrupt => interrupt.id === entry.interruptId));

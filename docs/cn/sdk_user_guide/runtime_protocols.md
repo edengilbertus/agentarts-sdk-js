@@ -175,6 +175,8 @@ Authorization: Bearer <token>
 
 接入流从已保留的第 1 个事件开始补发并继续接收直到终态。事件保留窗口默认最多 8192 条、字节上限取 `maxOutputBytes` 与 512 KiB 的较大值；超出时以 `RUN_ERROR` / `HISTORY_LOST` 明确告知，不会静默丢失。`executionTimeoutMs` 仍是硬超时。`live` 状态在进程内维护，多副本部署需要会话粘性或共享活跃状态。
 
+无法接入活跃 run 时，`409 RUN_ALREADY_ACTIVE` 响应同时返回该活跃 run 的标识：`{"error":"RUN_ALREADY_ACTIVE","threadId":"t-1","runId":"r-1"}`。调用方可据此调用 `POST {path}/stop` 显式取消。即使开启 `attachRunning`，使用不同 `runId` 的新请求仍返回该响应。旧文本适配器对活跃的 `threadId`+`runId` 请求也返回相同字段。
+
 `POST {path}/stop`（默认 `/ag-ui/stop`，playground 为 `/ag-ui/playground/stop`）只执行 cancel，不引入 `intent` 字段：
 
 ```http

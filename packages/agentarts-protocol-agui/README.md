@@ -162,6 +162,17 @@ full AG-UI input must still match the original normalized fingerprint;
 `replayByRunId` allows a `{ threadId, runId }` attach target with its relaxed
 fingerprint check. Attaching never calls `execute` again.
 
+When a request cannot join the active run (attachment is disabled, or it uses a
+different `runId`), the conflict response identifies that run:
+
+```json
+{ "error": "RUN_ALREADY_ACTIVE", "threadId": "t-1", "runId": "r-1" }
+```
+
+The caller can pass these identifiers to `POST {path}/stop` to cancel it. The
+legacy text adapter returns the same identifiers for an active
+`threadId`+`runId` request.
+
 The live event window keeps up to 8192 events; its byte limit is the greater of
 `maxOutputBytes` and 512 KiB. If an attaching client falls behind that window,
 the stream reports `RUN_ERROR` with code `HISTORY_LOST` rather than silently
