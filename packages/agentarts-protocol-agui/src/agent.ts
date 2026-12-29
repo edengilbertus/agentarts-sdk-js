@@ -160,6 +160,23 @@ class ActiveRunConflict extends Error {
   constructor(readonly threadId: string, readonly runId: string) { super('RUN_ALREADY_ACTIVE'); }
 }
 
+/** History contains the run input messages so AG-UI reducers can rebuild the conversation. */
+function historyInput(input: RunAgentInput): RunAgentInput {
+  return protocolSnapshot({
+    threadId: input.threadId,
+    runId: input.runId,
+    messages: input.messages,
+    tools: [],
+    context: [],
+  }, 4 * 1024 * 1024);
+}
+
+/** Only the recorded history copy gets the input; the live stream remains unchanged. */
+function withHistoryInput(events: readonly Event[], input: RunAgentInput | undefined): Event[] {
+  if (!input) return [...events];
+  return events.map(event => event.type === EventType.RUN_STARTED ? { ...event, input } : event);
+}
+
 /** The same bounded snapshot the strict replay path has always returned. */
 function replayEvents(threadId: string, run: RunRecord): Event[] {
   return [
@@ -259,11 +276,12 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
   // runs for size never truncates the conversation. It is also best-effort:
   // failing to update history must not change the outcome of a completed run.
   async function saveHistory(logger: ProtocolHost['logger'], principal: ExecutionPrincipal, session: string | undefined,
-    threadId: string, events: readonly Event[]): Promise<void> {
+    threadId: string, events: readonly Event[], input?: RunAgentInput): Promise<void> {
     if (readHistory || !events.length) return;
+    const recorded = withHistoryInput(events, input);
     try {
       await historyStorage.update<HistoryRecord>(historyScopeFor(principal, session), threadId, previous => ({
-        events: trimHistoryEvents(mergeHistoryEvents(previous?.events ?? [], events), historyLimits),
+        events: trimHistoryEvents(mergeHistoryEvents(previous?.events ?? [], recorded), historyLimits),
       }));
     } catch {
       logger.warn('AG-UI history could not be persisted');
@@ -496,6 +514,11 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
           let terminal: Event | undefined;
           let outputBytes = 0;
           const runEvents: Event[] = [];
+          let historyRunInput: RunAgentInput | undefined;
+          if (!readHistory) {
+            try { historyRunInput = historyInput(input); }
+            catch { host.logger.warn('AG-UI history input could not be captured'); }
+          }
           try {
             session = new AguiSession(input, event => {
               outputBytes += Buffer.byteLength(JSON.stringify(event));
@@ -547,7 +570,7 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
               if (!record || record.owner !== instance) throw new Error('Lost thread ownership');
               return compact({ ...record, owner: undefined, checkpoint, interrupts: skippedExecution ? record.interrupts : outcome.type === 'interrupt' ? outcome.interrupts : [], runs: record.runs.map(run => run.id === input.runId ? final : run) });
             });
-            await saveHistory(host.logger, principal, sessionScope, input.threadId, runEvents);
+            await saveHistory(host.logger, principal, sessionScope, input.threadId, runEvents, historyRunInput);
             journal.publish(terminal!);
           } catch (error) {
             instances.get(instance)?.add(local);
@@ -579,7 +602,7 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
             if (session && runEvents.some(event => event.type === EventType.RUN_STARTED)) {
               if (!runEvents.some(event => event.type === EventType.RUN_FINISHED || event.type === EventType.RUN_ERROR))
                 runEvents.push(protocolSnapshot(failure, eventWindowBytes));
-              await saveHistory(host.logger, principal, sessionScope, input.threadId, runEvents);
+              await saveHistory(host.logger, principal, sessionScope, input.threadId, runEvents, historyRunInput);
             }
             journal.publish(failure);
           } finally {

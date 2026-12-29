@@ -117,8 +117,11 @@ it('returns one AG-UI event stream per completed run', async () => {
     context.emitText(`echo:${content}`);
   });
 
-  await events(await postRun(base, 'run-1', [user('u1', 'first')]));
-  await events(await postRun(base, 'run-2', [user('u2', 'second')]));
+  const firstRun = await events(await postRun(base, 'run-1', [user('u1', 'first')]));
+  const secondRun = await events(await postRun(base, 'run-2', [user('u2', 'second')]));
+  expect(firstRun[0]).toMatchObject({ type: EventType.RUN_STARTED, runId: 'run-1' });
+  expect(firstRun[0]).not.toHaveProperty('input');
+  expect(secondRun[0]).not.toHaveProperty('input');
 
   const response = await history(base, { threadId: 'thread' });
   expect(response.headers.get('content-type')).toContain('application/json');
@@ -136,8 +139,56 @@ it('returns one AG-UI event stream per completed run', async () => {
     EventType.TEXT_MESSAGE_END,
     EventType.RUN_FINISHED,
   ]);
+  expect(
+    body.messages
+      .filter((event) => event.type === EventType.RUN_STARTED)
+      .map((event) => event.input),
+  ).toMatchObject([
+    { threadId: 'thread', runId: 'run-1', messages: [user('u1', 'first')] },
+    { threadId: 'thread', runId: 'run-2', messages: [user('u2', 'second')] },
+  ]);
   expect(contentDeltas(body)).toEqual(['echo:first', 'echo:second']);
   expect(runIds(body)).toEqual(['run-1', 'run-2']);
+});
+
+it('records the input of a failed run in history', async () => {
+  const { base } = await aguiServer(() => {
+    throw new Error('boom');
+  });
+  await events(await postRun(base, 'run-failed', [user('u1', 'prompt')]));
+
+  const body = await historyBody(await history(base, { threadId: 'thread' }));
+  expect(
+    body.messages.find((event) => event.type === EventType.RUN_STARTED),
+  ).toMatchObject({
+    type: EventType.RUN_STARTED,
+    runId: 'run-failed',
+    input: {
+      threadId: 'thread',
+      runId: 'run-failed',
+      messages: [user('u1', 'prompt')],
+    },
+  });
+  expect(body.messages.at(-1)).toMatchObject({ type: EventType.RUN_ERROR });
+});
+
+it('snapshots the run input before the executor runs', async () => {
+  const { base } = await aguiServer((input, context) => {
+    input.messages.push(user('injected', 'injected') as never);
+    context.emitText('answer');
+  });
+  await events(await postRun(base, 'run-1', [user('u1', 'original')]));
+
+  const body = await historyBody(await history(base, { threadId: 'thread' }));
+  expect(
+    body.messages.find((event) => event.type === EventType.RUN_STARTED),
+  ).toMatchObject({
+    input: {
+      threadId: 'thread',
+      runId: 'run-1',
+      messages: [user('u1', 'original')],
+    },
+  });
 });
 
 it('keeps event history beyond run retention and pages it from oldest to newest', async () => {
@@ -491,6 +542,9 @@ it('persists the terminal interrupt event and its prompt in history', async () =
   await events(await postRun(base, 'run-interrupt', [user('u1', 'choose')]));
   const body = await historyBody(await history(base, { threadId: 'thread' }));
   expect(contentDeltas(body)).toEqual(['Which option?']);
+  expect(
+    body.messages.find((event) => event.type === EventType.RUN_STARTED),
+  ).toMatchObject({ input: { messages: [user('u1', 'choose')] } });
   expect(body.messages.at(-1)).toMatchObject({
     type: EventType.RUN_FINISHED,
     outcome: {
