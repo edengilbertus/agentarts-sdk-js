@@ -145,7 +145,7 @@ Authorization: Bearer <token>
 
 未提供 `readHistory`（别名 `history`）时，协议层把每次已完成、失败或中断 run 的服务端校验事件流记录在该线程的独立存储 scope 中，不受“仅保留最近 8 个 run”限制；记录包含终止事件 `RUN_FINISHED` / `RUN_ERROR` 以及完整的 interrupt outcome。默认复用 `storage`，可用 `historyStorage` 单独限制配额。历史写入是尽力而为，失败不会改变 run 结果。历史记录计入所选存储的条数上限，线程较多时应为历史单独配置存储，避免挤占 run 的保留空间。
 
-一个线程历史是一条存储记录。`maxHistoryMessages`（默认 1000，表示历史事件条数）与 `maxHistoryBytes`（默认 2 MiB）超出时按完整 run 从最旧开始丢弃，并始终保留最新的 run 及其终止事件，设为 0 表示不限制；这样超长对话仍然可读 newest 部分，且不会破坏 run 事件配对。
+一个线程历史是一条存储记录。`maxHistoryMessages`（默认 1000，表示历史事件条数）与 `maxHistoryBytes`（默认 2 MiB）超出时按完整 run 从最旧开始丢弃，并始终保留最新的 run 及其终止事件，设为 0 表示不限制；这样超长对话仍然可读 newest 部分，且不会破坏 run 事件配对。存储层还会对整条记录施加自身的节点与字节预算；写入被拒绝时按完整 run 从最旧开始继续丢弃（最少保留最新一轮），保证历史持续记录新 run 而不是停止更新。
 
 也可以由宿主提供 `readHistory(query, { principal, signal, session })`，返回一页 `{ messages, totalPages }` 或该线程完整的有序事件数组，由协议层校验并按需分页；单页事件数不得超过请求的 `pageSize`，无效事件会被拒绝。`principal` 是已验证的租户与主体，`session` 是不可逆的作用域摘要而非平台会话 ID；需要原始平台会话 ID 的宿主可从运行时上下文读取（`AgentArtsRuntimeContext.getSessionId()`）。数据源可以是宿主的会话持久化记录，避免依赖客户端本次回传的 `input.messages`。若历史需要显示用户消息，provider 返回的 `RUN_STARTED` 也应包含相应的 `input.messages`（或等效的消息事件）。
 

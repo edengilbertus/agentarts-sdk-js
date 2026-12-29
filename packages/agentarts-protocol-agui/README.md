@@ -98,7 +98,10 @@ Authorization: Bearer <token>
   complete runs when the log outgrows its budget; 0 keeps every entry. The newest
   run, including its terminal event, is always kept. The recorded `RUN_STARTED`
   input projection counts toward these budgets; clients resending the whole
-  conversation make trimming happen sooner.
+  conversation make trimming happen sooner. Storage also enforces its own node
+  and size budget on the whole record; when a write is rejected there, the
+  oldest runs are shed until it fits (down to only the newest run), so history
+  keeps recording new runs instead of freezing.
 - Pass `readHistory` (or its alias `history`) to read authoritative history from
   another service, such as a host session store. The callback receives the
   validated query and the verified identity/session context and returns either a

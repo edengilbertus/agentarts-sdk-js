@@ -14,7 +14,7 @@ import { aguiErrorDetail } from './error-detail.js';
 import { executionFailure, terminalUsage } from './terminal.js';
 import { AguiSession } from './session.js';
 import {
-  mergeHistoryEvents, paginateHistory, parseHistoryPageIndex, parseHistoryPageSize, resolveHistoryPage,
+  mergeHistoryEvents, historyRunCount, limitHistoryRuns, paginateHistory, parseHistoryPageIndex, parseHistoryPageSize, resolveHistoryPage,
   trimHistoryEvents, validateHistoryEvents, type AguiHistoryContext, type AguiHistoryPage, type AguiHistoryProvider,
   type AguiHistoryRequest,
 } from './history.js';
@@ -275,17 +275,33 @@ export function createAguiAgent(options: AguiAgentOptions): RuntimeProtocol {
   // The built-in event log is separate from run retention, so deleting old
   // runs for size never truncates the conversation. It is also best-effort:
   // failing to update history must not change the outcome of a completed run.
+  // Storage enforces its own node/size budget on the whole record. Re-sent
+  // conversations repeat inside every recorded RUN_STARTED.input, so the
+  // retention limits alone cannot keep the record writable: when a write is
+  // rejected, retry with fewer retained runs — never dropping the newest run
+  // and its terminal event — so history keeps recording instead of freezing.
   async function saveHistory(logger: ProtocolHost['logger'], principal: ExecutionPrincipal, session: string | undefined,
     threadId: string, events: readonly Event[], input?: RunAgentInput): Promise<void> {
     if (readHistory || !events.length) return;
     const recorded = withHistoryInput(events, input);
-    try {
-      await historyStorage.update<HistoryRecord>(historyScopeFor(principal, session), threadId, previous => ({
-        events: trimHistoryEvents(mergeHistoryEvents(previous?.events ?? [], recorded), historyLimits),
-      }));
-    } catch {
-      logger.warn('AG-UI history could not be persisted');
+    let keep: number | undefined;
+    let mergedRuns = 0;
+    for (;;) {
+      try {
+        await historyStorage.update<HistoryRecord>(historyScopeFor(principal, session), threadId, previous => {
+          const merged = trimHistoryEvents(mergeHistoryEvents(previous?.events ?? [], recorded), historyLimits);
+          mergedRuns = historyRunCount(merged);
+          return { events: keep === undefined ? merged : limitHistoryRuns(merged, keep) };
+        });
+        return;
+      } catch (error) {
+        if (!overBudget(error)) break;
+        if (keep === undefined) keep = Math.max(1, mergedRuns - 1);
+        else if (keep <= 1) break;
+        else keep--;
+      }
     }
+    logger.warn('AG-UI history could not be persisted');
   }
   return {
     routes: [

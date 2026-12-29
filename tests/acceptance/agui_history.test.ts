@@ -191,6 +191,51 @@ it('snapshots the run input before the executor runs', async () => {
   });
 });
 
+it('keeps recording new runs when a client resends the full conversation', async () => {
+  const { base } = await aguiServer((input, context) => {
+    const last = input.messages.at(-1);
+    const content =
+      last && 'content' in last && typeof last.content === 'string' ? last.content : '';
+    context.emitText(`echo:${content}`);
+  });
+
+  // Each round resends the whole conversation, so every recorded
+  // RUN_STARTED.input repeats earlier messages. The accumulated record must
+  // hit the storage complexity budget instead of the retention limits, and the
+  // writer has to shed the oldest runs while still recording the newest one.
+  const rounds = 120;
+  const conversation: Array<Record<string, unknown>> = [];
+  for (let index = 1; index <= rounds; index += 1) {
+    conversation.push(user(`u${index}`, `question ${index}`));
+    const stream = await events(await postRun(base, `run-${index}`, conversation));
+    expect(stream.at(-1)).toMatchObject({
+      type: EventType.RUN_FINISHED,
+      runId: `run-${index}`,
+    });
+    conversation.push({ id: `a${index}`, role: 'assistant', content: `echo:question ${index}` });
+  }
+
+  const body = await historyBody(
+    await history(base, { threadId: 'thread', pageIdx: '1', pageSize: '1000' }),
+  );
+  const starts = body.messages.filter((event) => event.type === EventType.RUN_STARTED);
+  expect(starts.length).toBeGreaterThan(0);
+  expect(starts.length).toBeLessThan(rounds);
+  expect(starts.at(-1)).toMatchObject({
+    runId: `run-${rounds}`,
+    input: {
+      threadId: 'thread',
+      runId: `run-${rounds}`,
+      messages: expect.arrayContaining([user(`u${rounds}`, `question ${rounds}`)]),
+    },
+  });
+  expect(body.messages.at(-1)).toMatchObject({
+    type: EventType.RUN_FINISHED,
+    runId: `run-${rounds}`,
+  });
+  expect(contentDeltas(body)).toContain(`echo:question ${rounds}`);
+});
+
 it('keeps event history beyond run retention and pages it from oldest to newest', async () => {
   const { base } = await aguiServer((_input, context) => {
     context.emitText('answer');
